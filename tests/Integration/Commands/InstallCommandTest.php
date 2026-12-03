@@ -5,17 +5,70 @@ declare(strict_types=1);
 namespace N3XT0R\FilamentPassportUi\Tests\Integration\Commands;
 
 use Illuminate\Support\Facades\File;
+use Illuminate\Support\ServiceProvider;
 use N3XT0R\FilamentPassportUi\Tests\TestCase;
 
 final class InstallCommandTest extends TestCase
 {
-    public function testInstallPublishesCoreMigrations(): void
+    private ?string $publishRoot = null;
+
+    private string $sharedDatabasePath;
+
+    private string $sharedConfigPath;
+
+    protected function defineEnvironment($app): void
+    {
+        parent::defineEnvironment($app);
+
+        $this->sharedDatabasePath = $app->databasePath();
+        $this->sharedConfigPath = $app->configPath();
+        $this->publishRoot = sys_get_temp_dir() . '/passport-ui-install-' . bin2hex(random_bytes(16));
+
+        File::ensureDirectoryExists($this->publishRoot . '/database/migrations');
+        File::ensureDirectoryExists($this->publishRoot . '/config');
+
+        // Testbench calls this before booting providers, so publish mappings use these paths too.
+        $app->useDatabasePath($this->publishRoot . '/database');
+        $app->useConfigPath($this->publishRoot . '/config');
+    }
+
+    protected function tearDown(): void
+    {
+        try {
+            parent::tearDown();
+        } finally {
+            if ($this->publishRoot !== null) {
+                (new \Illuminate\Filesystem\Filesystem)->deleteDirectory($this->publishRoot);
+            }
+        }
+    }
+
+    public function testInstallPublishesCoreMigrationsWithoutChangingSharedFiles(): void
     {
         $migrationsPath = database_path('migrations');
-        $configPath = config_path('passport-ui.php');
-        $configExisted = is_file($configPath);
-        $configBackup = $configExisted ? File::get($configPath) : null;
+        $sharedMigrations = $this->migrationContents($this->sharedDatabasePath . '/migrations');
+        $sharedConfigFile = $this->sharedConfigPath . '/passport-ui.php';
+        $sharedConfig = is_file($sharedConfigFile) ? File::get($sharedConfigFile) : null;
 
+        // Guard the registered mappings, not just the application path helpers.
+        $migrationTargets = ServiceProvider::pathsToPublish(null, 'passport-authorization-core-migrations');
+        self::assertNotEmpty($migrationTargets);
+        foreach ($migrationTargets as $target) {
+            self::assertSame($this->publishRoot . '/database/migrations', dirname($target));
+        }
+        self::assertContains(
+            $this->publishRoot . '/config/passport-ui.php',
+            ServiceProvider::pathsToPublish(null, 'filament-passport-ui-config'),
+        );
+        self::assertSame([], $this->migrationContents($migrationsPath));
+
+        $this->artisan('filament-passport-ui:install')
+            ->expectsConfirmation('Would you like to run the migrations now?', 'no')
+            ->expectsConfirmation('Would you like to star our repo on GitHub?', 'no')
+            ->expectsConfirmation('Do you want to seed default Passport scope resources and actions?', 'no')
+            ->assertSuccessful();
+
+        $published = collect(File::files($migrationsPath))->map->getFilename();
         $suffixes = [
             'create_passport_scope_resources_table.php',
             'create_passport_scope_actions_table.php',
@@ -25,72 +78,26 @@ final class InstallCommandTest extends TestCase
             'fix_passport_scope_grants_context_client_id_type.php',
         ];
 
-        $stashed = $this->stashMigrations($migrationsPath, $suffixes);
-
-        try {
-            $this->artisan('filament-passport-ui:install')
-                ->expectsConfirmation('Would you like to run the migrations now?', 'no')
-                ->expectsConfirmation('Would you like to star our repo on GitHub?', 'no')
-                ->expectsConfirmation('Do you want to seed default Passport scope resources and actions?', 'no')
-                ->assertSuccessful();
-
-            $published = collect(File::files($migrationsPath))->map->getFilename();
-
-            foreach ($suffixes as $suffix) {
-                self::assertTrue(
-                    $published->contains(static fn (string $file): bool => str_ends_with($file, $suffix)),
-                    'Missing published migration ' . $suffix,
-                );
-            }
-        } finally {
-            $this->restoreMigrations($migrationsPath, $suffixes, $stashed);
-
-            if ($configExisted) {
-                File::put($configPath, $configBackup);
-            } elseif (is_file($configPath)) {
-                File::delete($configPath);
-            }
+        foreach ($suffixes as $suffix) {
+            self::assertTrue(
+                $published->contains(static fn (string $file): bool => str_ends_with($file, $suffix)),
+                'Missing published migration ' . $suffix,
+            );
         }
+        self::assertFileExists($this->publishRoot . '/config/passport-ui.php');
+        self::assertSame($sharedMigrations, $this->migrationContents($this->sharedDatabasePath . '/migrations'));
+        self::assertSame($sharedConfig, is_file($sharedConfigFile) ? File::get($sharedConfigFile) : null);
     }
 
-    /**
-     * @param  array<int, string>  $suffixes
-     * @return array<string, string>
-     */
-    private function stashMigrations(string $migrationsPath, array $suffixes): array
+    /** @return array<string, string> */
+    private function migrationContents(string $path): array
     {
-        $stashed = [];
-
-        foreach (File::files($migrationsPath) as $file) {
-            foreach ($suffixes as $suffix) {
-                if (! str_ends_with($file->getFilename(), $suffix)) {
-                    continue;
-                }
-
-                $stashed[$file->getFilename()] = File::get($file->getPathname());
-                File::delete($file->getPathname());
-            }
+        $contents = [];
+        foreach (File::files($path) as $file) {
+            $contents[$file->getFilename()] = File::get($file->getPathname());
         }
+        ksort($contents);
 
-        return $stashed;
-    }
-
-    /**
-     * @param  array<int, string>  $suffixes
-     * @param  array<string, string>  $stashed
-     */
-    private function restoreMigrations(string $migrationsPath, array $suffixes, array $stashed): void
-    {
-        foreach (File::files($migrationsPath) as $file) {
-            foreach ($suffixes as $suffix) {
-                if (str_ends_with($file->getFilename(), $suffix)) {
-                    File::delete($file->getPathname());
-                }
-            }
-        }
-
-        foreach ($stashed as $filename => $contents) {
-            File::put($migrationsPath . DIRECTORY_SEPARATOR . $filename, $contents);
-        }
+        return $contents;
     }
 }
