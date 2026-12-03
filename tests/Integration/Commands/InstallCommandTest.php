@@ -54,7 +54,7 @@ final class InstallCommandTest extends TestCase
         $migrationTargets = ServiceProvider::pathsToPublish(null, 'passport-authorization-core-migrations');
         self::assertNotEmpty($migrationTargets);
         foreach ($migrationTargets as $target) {
-            self::assertSame($this->publishRoot . '/database/migrations', realpath(dirname($target)));
+            self::assertSame(realpath($this->publishRoot . '/database/migrations'), realpath(dirname($target)));
         }
         self::assertContains(
             $this->publishRoot . '/config/passport-ui.php',
