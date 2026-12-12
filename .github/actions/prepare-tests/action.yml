@@ -21,6 +21,18 @@ inputs:
 runs:
   using: "composite"
   steps:
+    # setup-php falls back to the newest PHP release when php-version is empty, which
+    # silently ran the matrix on PHP 8.6. Fail fast if the installed version differs.
+    - name: Verify PHP version
+      shell: bash
+      run: |
+        actual="$(php -r 'echo PHP_MAJOR_VERSION.".".PHP_MINOR_VERSION;')"
+        if [ "$actual" != "${{ inputs.php-version }}" ]; then
+          echo "::error::Expected PHP ${{ inputs.php-version }}, but PHP $actual is installed. Check the php-version passed to shivammathur/setup-php."
+          exit 1
+        fi
+        echo "PHP $actual matches the matrix."
+
     - name: Setup problem matchers
       shell: bash
       run: |
